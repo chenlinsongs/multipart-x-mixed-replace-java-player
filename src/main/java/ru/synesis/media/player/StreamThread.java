@@ -1,15 +1,19 @@
 package ru.synesis.media.player;
 
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.PrintStream;
+import java.io.*;
+import java.net.InetAddress;
 import java.net.MalformedURLException;
+import java.net.Socket;
 import java.net.URL;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Calendar;
+import java.util.Random;
 
+import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONObject;
 import javafx.application.Platform;
 import javafx.scene.Scene;
 import javafx.scene.control.MenuBar;
@@ -45,7 +49,7 @@ public class StreamThread extends Thread {
     private long bytesRead;
 
     public StreamThread(String urlString, Stage stage, Scene scene, MenuBar menuBar, ImageView imageView) {
-        super(urlString);
+        super("");
         this.urlString = urlString;
         this.stage = stage;
         this.scene = scene;
@@ -53,28 +57,190 @@ public class StreamThread extends Thread {
         this.imageView = imageView;
     }
 
+    public static void main(String[] args) {
+        getImage();
+
+    }
+
+    private static byte[] getImage(){
+
+        try {
+            String CRLF = "\r\n"; // Line separator required by multipart/form-data.
+
+            String hostname = "localhost";
+            int port = 8080;
+
+            InetAddress addr = InetAddress.getByName(hostname);
+            Socket socket = new Socket(addr, port);
+            socket.setTcpNoDelay(true);
+            socket.setReceiveBufferSize(1024*100*1024);
+
+            // Send headers
+            BufferedWriter wr =
+                    new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), "UTF8"));
+
+            //下面可用
+            String param = "GET /download HTTP/1.1" +CRLF+
+                    "Host: localhost:8080" +CRLF+
+                    CRLF;
+            wr.write(param);
+            wr.flush();
+
+
+            InputStream inputStream = socket.getInputStream();
+            byte[] body = new byte[1024*100];
+            int len = 0;
+            ByteBuffer headerBuffer = ByteBuffer.allocate(1024*100*10);
+            int lineStartIndex = 0;
+            int readStartIndex = 0;
+            int headerEndIndex = 0;
+            int previousCRLF = 0;
+            //read header
+            int bodyLength = 0;
+            boolean headEnd = false;
+            //如果body第一次就读取到所有数据，通过readStartIndex < buffer.position()判断是否继续解析header
+            while(!headEnd && (len = inputStream.read(body))!=-1){
+                headerBuffer.put(body,0,len);
+                while (readStartIndex < headerBuffer.position()){
+                    int dataPosition = headerBuffer.position();
+                    int indexCRLF = indexCRLF(headerBuffer.array(),readStartIndex,dataPosition);
+                    if (indexCRLF != -1){
+                        //indexCRLF - previousCRLF ==2 表示两次换行符\n的距离等于2，意味着两个换行符是连续的，header结束
+                        if (previousCRLF !=0 && (indexCRLF - previousCRLF)==2){
+                            headerEndIndex = indexCRLF;
+                            readStartIndex = indexCRLF + 1;
+//                            System.out.println("header end index2:"+headerEndIndex);
+                            headEnd = true;
+                            break;
+                        }else {
+                            //连续读到两个换行符，意味着header结束
+                            int nextCRLF = indexCRLF(headerBuffer.array(),indexCRLF+1,indexCRLF+3);
+                            if (nextCRLF != -1){
+                                //连续找到两个换行符，第一个换行符之前的数据还未打印,打印最后一个header
+                                String newLine = new String(headerBuffer.array(),lineStartIndex,indexCRLF-lineStartIndex-1);
+//                                System.out.println("new Line:"+newLine);
+                                Integer bodyLen = getContentLength(newLine);
+                                if (bodyLen != null){
+                                    bodyLength = bodyLen;
+                                }
+                                headerEndIndex = nextCRLF;
+                                readStartIndex = headerEndIndex + 1;
+//                                System.out.println("header end index:"+headerEndIndex);
+                                headEnd = true;
+                                break;
+                            }else {
+                                //未找到第二个换行符，可能是因为读到\r就无数据了，通过上面indexCRLF - previousCRLF ==2判断是否连续读到换行
+                                previousCRLF = indexCRLF;
+                                readStartIndex = indexCRLF + 1;
+                                String newLine = new String(headerBuffer.array(),lineStartIndex,indexCRLF-lineStartIndex-1);
+                                Integer bodyLen = getContentLength(newLine);
+                                if (bodyLen != null){
+                                    bodyLength = bodyLen;
+                                }
+                                //下一行的起点
+                                lineStartIndex = readStartIndex;
+                                System.out.println("new Line:"+newLine);
+                            }
+                        }
+                    }else {
+                        //可能只读到\r就无数据了
+                        readStartIndex = dataPosition;
+                    }
+                }
+            }
+
+            //先把body已经读取的部分数据读出来
+            ByteBuffer bodyBuffer = ByteBuffer.allocate(1024*100*10);
+            byte[] bodyByte = Arrays.copyOfRange(headerBuffer.array(),headerEndIndex+1,headerBuffer.position());
+            bodyBuffer.put(bodyByte);
+            int alreadyReadBodyLen = bodyByte.length;
+            if (alreadyReadBodyLen < bodyLength){
+                //body数据还未读完
+                byte[] bodyTemp = new byte[1024];
+                while ((len = inputStream.read(bodyTemp))!=-1){
+                    bodyBuffer.put(bodyTemp,0,len);
+                    alreadyReadBodyLen += len;
+                    if (alreadyReadBodyLen == bodyLength){
+                        break;
+                    }
+                }
+            }
+
+
+
+            byte[] allBodyByte = Arrays.copyOfRange(bodyBuffer.array(),0,alreadyReadBodyLen);
+
+//            System.out.println("bodyByte:"+new String(bodyByte, "utf-8"));
+
+//            System.out.println("长度："+len);
+            String content = new String(allBodyByte, "utf-8");
+//            System.out.println(response);
+//            String content = response.substring(response.indexOf("{"));
+//            System.out.println(content);
+            JSONObject json = null;
+            try {
+                 json = JSON.parseObject(content);
+            }catch (Exception e){
+                e.printStackTrace();
+            }
+            String jsonBody = json.getString("body");
+            // 使用Base64解码器解码字符串
+            byte[] decodedBytes = Base64.getDecoder().decode(jsonBody);
+//            Random random = new Random();
+//            File outputFile = new File("/Users/linsong.chen/Downloads/image/outputImage_"+ random.nextInt(100000) +".jpg");
+//            FileOutputStream os = new FileOutputStream(outputFile);
+//            os.write(decodedBytes);
+//            os.flush();
+//            os.close();
+
+//            System.out.println(json.toJSONString());
+            socket.close();
+            return decodedBytes;
+        }
+        catch (Exception e) {
+            e.printStackTrace();
+        }
+        return null;
+
+    }
+
+    private static Integer getContentLength(String header){
+        String lengthHeader = header.toLowerCase();
+        if (lengthHeader.contains("content-length")){
+            System.out.println("解析长度："+lengthHeader);
+            int len = Integer.parseInt(lengthHeader.substring(lengthHeader.indexOf(":")+1).trim());
+            return len;
+        }
+        return null;
+    }
+
+
+    private static int indexCRLF(byte[] bytes, int startIndex,int end){
+        for (int i = startIndex;i < end && i < bytes.length;i++){
+            if (bytes[i] == (int)'\n'){
+                if (bytes[i-1] == '\r'){
+                    return i;
+                }
+                //return i;
+            }
+        }
+        return -1;
+    }
+
     @Override
     public void run() {
-        VideoSource src = null;
-        try {
-            parseURL();
-            // if parseURL has detected user:password in the URL, we initiate a VideoSource with
-            // appropriate username and password
-            if (username != null) {
-                src = new VideoSource(urlString, username, password);
-            } else {
-                src = new VideoSource(urlString);
-            }
-            // initiate real connection
-            src.connect();
-            synchronized (this) {
-                startDate = Calendar.getInstance();
-            }
-            // get first image to calculate dimensions for stage
-            // for some reason, jfx Image didn'r return real image height for me ^)
-            // so, I decided to use BufferedImage to get image dimensions
-            if (src.iterator().hasNext()) {
-                byte[] imgBytes = src.iterator().next();
+
+            try {
+                // if parseURL has detected user:password in the URL, we initiate a VideoSource with
+                // appropriate username and password
+
+                synchronized (this) {
+                    startDate = Calendar.getInstance();
+                }
+                // get first image to calculate dimensions for stage
+                // for some reason, jfx Image didn'r return real image height for me ^)
+                // so, I decided to use BufferedImage to get image dimensions
+                byte[] imgBytes = getImage();
                 try (InputStream is = new ByteArrayInputStream(imgBytes)) {
                     final BufferedImage image = ImageIO.read(is);
                     Platform.runLater(new Runnable() {
@@ -86,81 +252,85 @@ public class StreamThread extends Thread {
                         }
                     });
                 }
-            }
-            // main loop, which updates ImageView with JPEG frames
-            try {
 
-                for (byte[] img : src) {
-                    if (isInterrupted())
-                        break;
-                    try (InputStream is = new ByteArrayInputStream(img)) {
-                        final Image image = new Image(is);
-                        synchronized (this) {
-                            frameCount++;
-                            bytesRead += img.length;
+                while (true){
+                    // main loop, which updates ImageView with JPEG frames
+                    try {
+                        Thread.yield();
+                        byte[] img = getImage();
+                        if (img == null){
+                            continue;
                         }
-                        if (!image.isError()) {
-                            Platform.runLater(new Runnable() {
-                                public void run() {
-                                    imageView.setImage(image);
-                                }
-                            });
-                        } else {
+
+                        try (InputStream is = new ByteArrayInputStream(img)) {
+                            final Image image = new Image(is);
+
                             synchronized (this) {
-                                errorFrameCount++;
+                                frameCount++;
+                                bytesRead += img.length;
                             }
+                            if (!image.isError()) {
+                                Platform.runLater(new Runnable() {
+                                    public void run() {
+                                        imageView.setImage(image);
+                                    }
+                                });
+                            } else {
+                                synchronized (this) {
+                                    errorFrameCount++;
+                                }
+                            }
+
+                        }
+                        if (onStatsEventHandler != null /*&& frameCount % 15 == 0*/) {
+                            onStatsEventHandler.handle(new StreamEvent() {
+                                @Override
+                                public String getMessage() {
+                                    return "";
+                                }
+
+                                @Override
+                                public StreamThread getStreamThread() {
+                                    return StreamThread.this;
+                                }
+
+                            });
                         }
 
-                    }
-                    if (onStatsEventHandler != null /*&& frameCount % 15 == 0*/) {
-                        onStatsEventHandler.handle(new StreamEvent() {
-                            @Override
-                            public String getMessage() {
-                                return "";
-                            }
-                            @Override
-                            public StreamThread getStreamThread() {
-                                return StreamThread.this;
-                            }
-
-                        });
+                    } catch (IOException e) {
+                        if (e.getCause() instanceof InterruptedException) {
+                            // do nothing, just stop execution.
+                        } else {
+                            throw e;
+                        }
                     }
                 }
+                //src.disconnect(); do it in finally
+
             } catch (Exception e) {
-                if (e.getCause() instanceof InterruptedException) {
-                    // do nothing, just stop execution.
-                } else {
-                    throw e;
+                e.printStackTrace();
+                String stackTrace = null;
+                try (ByteArrayOutputStream baos = new ByteArrayOutputStream(); PrintStream ps = new PrintStream(baos)) {
+                    e.printStackTrace(ps);
+                    stackTrace = baos.toString();
+                } catch (IOException e1) {
+                    e1.printStackTrace();
                 }
+                final String message = stackTrace;
+                onErrorEventHandler.handle(new StreamEvent() {
+                    @Override
+                    public String getMessage() {
+                        return message;
+                    }
+                    @Override
+                    public StreamThread getStreamThread() {
+                        return StreamThread.this;
+                    }
+
+                });
+            } finally {
             }
 
-            //src.disconnect(); do it in finally
-
-        } catch (Exception e) {
-            e.printStackTrace();
-            String stackTrace = null;
-            try (ByteArrayOutputStream baos = new ByteArrayOutputStream(); PrintStream ps = new PrintStream(baos)) {
-                e.printStackTrace(ps);
-                stackTrace = baos.toString();
-            } catch (IOException e1) {
-                e1.printStackTrace();
-            }
-            final String message = stackTrace;
-            onErrorEventHandler.handle(new StreamEvent() {
-                @Override
-                public String getMessage() {
-                    return message;
-                }
-                @Override
-                public StreamThread getStreamThread() {
-                    return StreamThread.this;
-                }
-
-            });
-        } finally {
-            if (src != null)
-                src.disconnect();
-        }
     }
 
     public void parseURL() throws MalformedURLException {
