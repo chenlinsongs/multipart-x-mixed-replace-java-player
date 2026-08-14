@@ -423,7 +423,6 @@ public class StreamThread extends Thread {
             try (InputStream is = new ByteArrayInputStream(img)) {
                 final Image image = new Image(is);
 
-
                 frameCount++;
                 bytesRead += img.length;
 
@@ -464,9 +463,7 @@ public class StreamThread extends Thread {
 
     private  void setWidth(byte[] img){
         if (!isAlreadySetWidth){
-            isAlreadySetWidth = true;
             startDate = Calendar.getInstance();
-
             // get first image to calculate dimensions for stage
             // for some reason, jfx Image didn'r return real image height for me ^)
             // so, I decided to use BufferedImage to get image dimensions
@@ -475,10 +472,15 @@ public class StreamThread extends Thread {
                 final BufferedImage image = ImageIO.read(is);
                 Platform.runLater(new Runnable() {
                     public void run() {
-                        double h = menuBar.getHeight() + image.getHeight();
-                        double w = image.getWidth();
-                        stage.setWidth(w);
-                        stage.setHeight(h);
+                        try {
+                            double h = menuBar.getHeight() + image.getHeight();
+                            double w = image.getWidth();
+                            stage.setWidth(w);
+                            stage.setHeight(h);
+                            isAlreadySetWidth = true;
+                        }catch (Exception e){
+                            e.printStackTrace();
+                        }
                     }
                 });
             } catch (IOException e) {
@@ -663,9 +665,13 @@ public class StreamThread extends Thread {
                             //获取当前chunked的数据
                             byte[] allBodyByte = Arrays.copyOfRange(chubkedBodyBuffer.array(),readBodyStartIndex,readBodyStartIndex+chunkedLenBytes);
 //                            System.out.println("chunked数据:"+new String(allBodyByte, "utf-8"));
-                            System.out.println("chunked数据长度:"+allBodyByte.length);
+//                            System.out.println("chunked数据长度:"+allBodyByte.length);
 //                            writeToFile(allBodyByte);
-                            live(allBodyByte);
+                            byte[] img = parseJson(allBodyByte);
+                            if (img == null){
+                                img = allBodyByte;
+                            }
+                            live(img);
 
                             //下一个chunked
                             chubkedBodyBuffer = newChubkedBodyBuffer;
@@ -687,6 +693,45 @@ public class StreamThread extends Thread {
         }
         return null;
 
+    }
+
+    int lastCount = 0;
+
+    private byte[] parseJson(byte[] bytes) throws UnsupportedEncodingException {
+        String content = new String(bytes, "utf-8");
+        JSONObject json;
+        try {
+            json = JSON.parseObject(content);
+        }catch (Exception e){
+            e.printStackTrace();
+            return null;
+        }
+        String jsonBody = json.getString("body");
+        Integer count = json.getInteger("count");
+        if (lastCount+1 !=count ){
+            System.out.println("chunked数据长度:"+bytes.length+" 缺失顺序:"+lastCount+1);
+        }
+        lastCount = count;
+        System.out.println("chunked数据长度:"+bytes.length+" 顺序:"+count);
+        // 使用Base64解码器解码字符串
+        byte[] decodedBytes = Base64.getDecoder().decode(jsonBody);
+//        writeToFile2(decodedBytes,count);
+        return decodedBytes;
+    }
+
+    private static void writeToFile2(byte[] image,int count){
+        Random random = new Random();
+        File outputFile = new File("/Users/linsong.chen/Downloads/image/outputImage_"+ count +".jpg");
+        try {
+            FileOutputStream os = new FileOutputStream(outputFile);
+            os.write(image);
+            os.flush();
+            os.close();
+        } catch (FileNotFoundException e) {
+            throw new RuntimeException(e);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     private static void writeToFile(byte[] image){
